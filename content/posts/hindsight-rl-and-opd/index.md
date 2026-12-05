@@ -1,7 +1,7 @@
 ---
 title: "From Hindsight Credit Assignment to On-Policy Distillation: Unifying RL, GiGPO, and Self-Distillation"
 date: 2026-12-05
-draft: false
+draft: true
 tags: ["Reinforcement Learning", "LLM Post-Training", "Credit Assignment", "On-Policy Distillation", "HCA"]
 summary: "A single application of Bayes' rule unifies policy gradients, Hindsight Credit Assignment (HCA), GiGPO, and On-Policy Distillation (OPD/OPSD/SDPO)—and explains why exact HCA breaks on LLMs while OPD succeeds through three pragmatic compromises."
 math: true
