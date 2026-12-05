@@ -1,167 +1,288 @@
 ---
-title: "From Hindsight Credit Assignment to On-Policy Distillation: Unifying RL, GiGPO, and Self-Distillation"
+title: "Trying to Bring Hindsight Credit Assignment into LLM RL: From Theory to GiGPO and On-Policy Distillation"
+author: ["Wuqiang Zheng", "Gemini"]
 date: 2026-12-05
-draft: true
-tags: ["Reinforcement Learning", "LLM Post-Training", "Credit Assignment", "On-Policy Distillation", "HCA"]
-summary: "A single application of Bayes' rule unifies policy gradients, Hindsight Credit Assignment (HCA), GiGPO, and On-Policy Distillation (OPD/OPSD/SDPO)—and explains why exact HCA breaks on LLMs while OPD succeeds through three pragmatic compromises."
+draft: false
+tags: ["Reinforcement Learning", "LLM Post-Training", "Credit Assignment", "HCA", "GiGPO", "On-Policy Distillation"]
+summary: "What happens when we try to bring classical Hindsight Credit Assignment (HCA) into LLM RL? Direct parametric HCA hits three hard walls—and the two most natural ways around them land squarely on GiGPO and On-Policy Distillation (OPD/OPSD/SDPO)."
 math: true
 ShowToc: true
 TocOpen: true
 ---
 
-In LLM post-training, **On-Policy Distillation** (OPD, OPSD, SDPO) has rapidly emerged as a sample-efficient, low-variance alternative to trajectory-level RL algorithms like GRPO. Meanwhile, classical reinforcement learning long ago studied **Hindsight Credit Assignment (HCA)**—conditioning on future outcomes to assign fine-grained credit without learning a forward value function.
+In this note, we start from a simple question: **can we bring classical Hindsight Credit Assignment (HCA) into LLM reinforcement learning to solve long-horizon credit assignment?**
 
-At first glance, one looks like heuristic distillation and the other like strictly unbiased policy-gradient RL. Yet if you push the policy gradient theorem two lines further with Bayes' rule, a striking picture appears:
+Walking through the math and practical obstacles step by step leads to an unexpected destination. Direct parametric HCA breaks down on large language models for three concrete reasons—and when we try to work around them, the two most natural escape routes turn out to recover two mainstream LLM post-training paradigms:
 
-> **On-Policy Distillation is what you get when exact Hindsight Credit Assignment becomes intractable on LLMs—and you make three specific engineering compromises.**
-> And surprisingly, if instead of learning the hindsight posterior you estimate it by **in-group empirical counts**, HCA collapses algebraically into **GiGPO**.
-
-This post walks through that unified derivation, diagnoses the three structural walls that break exact HCA on large language models, proves the exact identity with GiGPO, explains why Forward KL and Reverse KL split across OPD variants, and asks whether we can buy back what OPD compromised.
+- **Replacing the learned hindsight model $h$ with in-group statistics** collapses algebraically into **GiGPO** ([Feng et al., 2025](https://arxiv.org/abs/2505.10978)).
+- **Replacing inverse attribution with forward improvement from privileged context or a stronger teacher** lands directly on **Forward-KL On-Policy Distillation (OPD / OPSD / SDPO)** ([Agarwal et al., 2024](https://arxiv.org/abs/2306.13649); [Zhao et al., 2026](https://arxiv.org/abs/2601.18734); [Hübotter et al., 2026](https://arxiv.org/abs/2601.20802)).
 
 ---
 
-## 1. One Bayes Step Unifies Policy Gradients, HCA, and Distillation
+## 0. Credit Assignment in LLM RL: What It Is and Why It's Hard
 
-Start from the standard policy gradient theorem, written explicitly as a sum over vocabulary tokens $a \in \mathcal{V}$:
+Suppose an LLM generates an 8,000-token reasoning chain or executes a 10-turn tool-use trajectory, and at the very end a verifier returns a single binary outcome $R \in \{0, 1\}$. **Credit assignment** is the problem of deciding *which* tokens or decisions along that trajectory actually caused the outcome—and deserve positive or negative gradient updates.
+
+Today's two dominant LLM RL paradigms sit at opposite extremes, and both struggle on long horizons:
+
+1. **Critic-free trajectory RL (e.g., GRPO, [Shao et al., 2024](https://arxiv.org/abs/2402.03300))**: computes a single group-relative scalar $A_i = R_i - \bar{R}$ and broadcasts it identically to every token in trajectory $i$. If a 10-turn rollout succeeds on the first 9 turns and makes a single typo on turn 10, 99% of the gradient punishes completely valid reasoning. Worse, when all rollouts in a group fail ($R \equiv 0$), the advantage vanishes completely.
+2. **Actor-Critic RL (e.g., PPO)**: trains a neural value function $V_\phi(s_t)$ to predict the eventual win probability from prefix $s_t$, giving per-step advantages $\Delta V_t = V(s_{t+1}) - V(s_t)$. In practice, predicting future outcomes from a partial prefix is inherently difficult, and becomes even harder over long LLM generations. Add in double memory/compute and **Actor-Critic lag** (as $\pi_\theta$ improves, $V_\phi$ constantly lags behind), and PPO critics often fall back on superficial shortcuts like response length.
+
+This motivates a natural alternative from classical RL: **instead of guessing the future forward from $s_t$, why not reason backward from the observed outcome $o$?** That is the core idea of **Hindsight Credit Assignment (HCA)** ([Harutyunyan et al., 2019](https://arxiv.org/abs/1912.02503)).
+
+![Comparison of PPO, GRPO, and Hindsight Credit Assignment (HCA)](hca_vs_ppo_grpo.svg)
+
+---
+
+## 1. Hindsight Credit Assignment (HCA) for LLM RL
+
+Let a trajectory generated by policy $\pi_\theta$ end in an observed outcome $o$ (for example, unit-test execution feedback, tool outputs, or final correctness) with scalar reward $R(o)$. Define the **exact hindsight posterior**:
+
+$$h^*(a \mid s, o) \triangleq P^\pi(a \mid s, o)$$
+
+Intuitively, $h^*(a \mid s, o)$ answers: *"Given that we were at prefix $s$ and eventually observed outcome $o$, how likely was the policy to have chosen token $a$?"*
+
+### Main Result
+
+Applying Bayes' rule to the standard policy gradient yields two **strictly unbiased** HCA estimators:
+
+1. **All-Actions Outcome-HCA** (full-vocabulary Forward KL weighted by $R$):
+   $$\begin{aligned}
+   \nabla_\theta J(\theta)
+   &= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right] \\
+   &= -\mathbb{E}_{s, o}\!\left[ R(o)\, \nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}\big(h^*(\cdot \mid s, o)\big) \,\Big\|\, \pi_\theta(\cdot \mid s)\Big) \right]
+   \end{aligned}$$
+2. **Return-HCA** (1-sample importance-sampling form, [Harutyunyan et al., 2019](https://arxiv.org/abs/1912.02503)):
+   $$\nabla_\theta J(\theta) = \mathbb{E}_{s, o,\, a \sim h^*}\!\left[ \left(1 - \frac{\pi_\theta(a \mid s)}{h^*(a \mid s, o)}\right) R(o)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]$$
+
+Both estimators are exact policy gradients—no value network $V(s_t)$ required.
+
+### Step-by-Step Derivation
+
+Start from the standard $Q$-based policy gradient theorem, written explicitly as a sum over vocabulary tokens $a \in \mathcal{V}$:
 
 $$\nabla_\theta J(\theta) = \mathbb{E}_{s}\!\left[ \sum_{a \in \mathcal{V}} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s)\, Q^\pi(s, a) \right]$$
 
-Suppose each trajectory terminates in an observed execution outcome $o$ (e.g., unit-test results, tool outputs, or final correctness) with scalar return $R(o)$, so $Q^\pi(s, a) = \sum_o P^\pi(o \mid s, a)\, R(o)$.
+**Step 1 (Bayes' Rule on $Q^\pi(s, a)$).**  
+By definition, $Q^\pi(s, a) = \sum_o P^\pi(o \mid s, a)\, R(o)$. Using Bayes' rule on the joint distribution $P^\pi(a, o \mid s)$:
 
-Define the **exact hindsight posterior** $h^*(a \mid s, o) \triangleq P^\pi(a \mid s, o)$—the probability that the policy took action $a$ at state $s$ *given* that outcome $o$ later occurred. By Bayes' rule:
+$$\pi_\theta(a \mid s)\, P^\pi(o \mid s, a) = P^\pi(o \mid s)\, P^\pi(a \mid s, o) = P^\pi(o \mid s)\, h^*(a \mid s, o)$$
 
-$$P^\pi(o \mid s, a) = P^\pi(o \mid s) \cdot \frac{h^*(a \mid s, o)}{\pi_\theta(a \mid s)}$$
+Dividing both sides by $\pi_\theta(a \mid s)$ gives:
 
-Substituting this into $Q^\pi(s, a)$ makes the denominator $\pi_\theta(a \mid s)$ **cancel identically**:
+$$P^\pi(o \mid s, a) = P^\pi(o \mid s)\, \frac{h^*(a \mid s, o)}{\pi_\theta(a \mid s)}$$
 
-$$\nabla_\theta J(\theta) = \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} h^*(a \mid s, o)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]$$
+**Step 2 (Cancellation $\rightarrow$ All-Actions HCA).**  
+Substitute Step 1 into the policy gradient. The $\pi_\theta(a \mid s)$ in the numerator and denominator **cancel out**:
 
-Because $\sum_{a \in \mathcal{V}} \pi_\theta(a \mid s)\nabla_\theta \log \pi_\theta(a \mid s) = \nabla_\theta \sum_a \pi_\theta(a \mid s) = 0$, subtracting $\pi_{\text{old}}(a \mid s)$ at the on-policy point $\pi_\theta = \pi_{\text{old}}$ adds zero bias and immediately yields two equivalent forms of **Outcome-HCA**:
+$$\begin{aligned}
+\nabla_\theta J(\theta)
+&= \mathbb{E}_{s}\!\left[ \sum_{a \in \mathcal{V}} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s) \sum_{o} P^\pi(o \mid s)\, \frac{h^*(a \mid s, o)}{\pi_\theta(a \mid s)}\, R(o) \right] \\
+&= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} h^*(a \mid s, o)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
+\end{aligned}$$
 
-1. **All-Actions Outcome-HCA (Full-Vocabulary Forward KL $\times R$)**:
-   $$\nabla_\theta J(\theta) = \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right] = -\mathbb{E}_{s, o}\!\left[ R(o)\,\nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}(h^*)\,\Big\|\,\pi_\theta\Big) \right]$$
-2. **Return-HCA (1-Sample Importance Sampling)**: If we avoid summing over the vocabulary and estimate the expectation with the single sampled token $a_t \sim h^*(\cdot \mid s, o)$, we multiply and divide by $h^*(a_t \mid s, o)$:
-   $$\nabla_\theta J(\theta) = \mathbb{E}_{s, o,\, a_t \sim h^*}\!\left[ \left(1 - \frac{\pi_\theta(a_t \mid s)}{h^*(a_t \mid s, o)}\right) R(o)\, \nabla_\theta \log \pi_\theta(a_t \mid s) \right]$$
+Since $\sum_a \pi_{\text{old}}(a \mid s)\nabla_\theta \log \pi_\theta(a \mid s) = 0$ at the on-policy point $\pi_\theta = \pi_{\text{old}}$, subtracting $\pi_{\text{old}}(a \mid s)$ inside the sum leaves the gradient unchanged and gives **All-Actions Outcome-HCA**:
 
-Now place **All-Actions Outcome-HCA** next to **On-Policy Distillation (OPD / OPSD / SDPO)**:
+$$\nabla_\theta J(\theta) = \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]$$
 
-$$-\nabla_\theta \mathcal{L}_{\text{OPD}} = -\mathbb{E}_{s, f}\!\left[ \nabla_\theta D\!\Big(\pi_\theta(\cdot \mid s)\,\Big\|\,\mathrm{sg}\big(q(\cdot \mid s, f)\big)\Big) \right]$$
+Notice that $\sum_a h^*(a \mid s, o)\nabla_\theta \log \pi_\theta(a \mid s) = -\nabla_\theta \mathrm{KL}\big(\mathrm{sg}(h^*) \,\|\, \pi_\theta\big)$, so All-Actions HCA is literally a **reward-signed Forward KL gradient**.
 
-They share the exact same mathematical skeleton—matching the student $\pi_\theta(\cdot \mid s)$ against a privileged conditional distribution—differing along just **three knobs**:
+**Step 3 (1-Sample Monte Carlo $\rightarrow$ Return-HCA).**  
+If summing over the full vocabulary $\mathcal{V}$ is undesirable, we can rewrite the sum as an expectation over the single sampled action $a \sim h^*(\cdot \mid s, o)$ by multiplying and dividing by $h^*(a \mid s, o)$:
 
-1. **Distribution semantics**: an *inverse posterior* $h^*(a \mid s, o)$ ("how did the policy produce $o$?") vs. a *forward privileged teacher* $q(a \mid s, f)$ ("given privileged context $f$, what should be generated now?").
-2. **Outcome polarity**: multiplying by signed $R(o)$ (pull toward $h^*$ when $R>0$, push away when $R<0$) vs. dropping $R(o)$ and always pulling $\pi \to q$.
-3. **Divergence & sampling distribution**: Forward KL ($h - \pi$ full-vocab, or $1 - \pi/h$ under $a \sim h^*$) vs. Forward or Reverse KL under student sampling $a \sim \pi$.
+$$\begin{aligned}
+\sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_\theta(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s)
+&= \sum_{a \in \mathcal{V}} h^*(a \mid s, o)\, \frac{h^*(a \mid s, o) - \pi_\theta(a \mid s)}{h^*(a \mid s, o)}\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+&= \mathbb{E}_{a \sim h^*}\!\left[ \left(1 - \frac{\pi_\theta(a \mid s)}{h^*(a \mid s, o)}\right) \nabla_\theta \log \pi_\theta(a \mid s) \right]
+\end{aligned}$$
 
-![Unified taxonomy of Policy Gradients, HCA, GiGPO, OPD/SDPO, and OPPO](taxonomy.svg)
-
----
-
-## 2. Why Exact HCA Breaks on LLMs: Three Structural Walls
-
-If All-Actions HCA is strictly unbiased and requires no forward value critic, why doesn't everyone just train $h_\psi(a \mid s, o)$ on LLMs and call it a day? In practice, exact HCA hits three hard walls.
-
-### Wall 1: Learning the Inverse Posterior Is Harder Than Solving the Task (Especially on Failures)
-
-Conditioning $h_\psi$ on "all tests passed" is already nontrivial. Conditioning on a **mixed or failing execution trace**—e.g., *"passes test cases 1–3, outputs `6` instead of `5` on test case 4, and hits TLE on test case 5"*—asks $h_\psi$ to generate code that **succeeds on specific cases while failing in a precise way on others**. That inverse problem is often *harder* than writing a correct solution.
-
-Worse, because $\pi_\theta$ shifts every optimization step, maintaining a separate LLM-sized posterior $h_\psi$ doubles memory and compute while introducing persistent **Actor-Critic lag**: by the time $h_\psi$ adapts to the current policy, $\pi_\theta$ has already moved on.
-
-### Wall 2: The Long-Horizon Information–Variance Deadlock
-
-Even with an oracle $h^*$, **an action that causes a rich feedback trace $f$ is not necessarily an action that caused the failure $R(f) < 0$**.
-
-Consider a multi-step trajectory where step 1 takes a **completely good** action $a_1$ (producing intermediate result $o_1$) and step 2 makes a fatal bug $a_2$ (producing error $o_2$ and terminal reward $R = -1$). If we feed the full trace $f = (o_1, o_2, R=-1)$ into $h^*$:
-
-- At step 1, because $o_1 \in f$ was caused by $a_1$, the posterior assigns $h^*(a_1 \mid s_1, f) \gg \pi(a_1 \mid s_1)$.
-- Multiplying by $R(f) = -1$ gives the **innocent good action $a_1$ a large negative gradient** on this trajectory.
-- In the extreme limit where $f$ is rich enough to uniquely identify $a_1$, we get $h^*(a_1 \mid s_1, f) \to 1$. Both $(h^* - \pi)R$ and $(1 - \pi/h^*)R$ collapse to $(1 - \pi)R$—**vanilla REINFORCE with zero credit assignment**.
-
-This is the fundamental **information–variance tradeoff** of hindsight conditioning (Mesnard et al., ICML 2021): too little information in $f$ (a 1-bit scalar $R$) makes $h$ hard to learn; too much task-irrelevant detail in $f$ causes $h \to 1$ and collapses credit assignment back to high-variance REINFORCE.
-
-### Wall 3: The $1/h$ Convexity Trap on 150k Vocabularies
-
-In single-sample Return-HCA, let $x_t = \log \frac{\pi(a_t \mid s_t)}{h_\psi(a_t \mid s_t, o)}$. Exact Return-HCA relies on the zero-mean invariant $\mathbb{E}_{a_t \sim h^*}[1 - \pi/h^*] = 0$.
-
-For any imperfect neural approximation $h_\psi \neq h^*$, Jensen's inequality on the strictly convex exponential gives:
-
-$$\mathbb{E}\!\left[\frac{\pi}{h_\psi}\right] = \mathbb{E}[e^{x_t}] \approx 1 + \mathbb{E}[x_t] + \frac{1}{2}\mathrm{Var}(x_t)$$
-
-Across a 150k-token vocabulary, even when $h_\psi$ genuinely beats $\pi$ in negative log-likelihood ($\mathbb{E}[x_t] < 0$), a tiny second-order variance term $\frac{1}{2}\mathrm{Var}(x_t) > |\mathbb{E}[x_t]|$ systematically pushes $\mathbb{E}[\pi/h_\psi] > 1$, flipping $\mathbb{E}[1 - \pi/h_\psi] < 0$. Passing trajectories receive net negative advantages, failing trajectories receive net positive advantages, and training collapses.
+Multiplying by $R(o)$ recovers classical **Return-HCA**.
 
 ---
 
-## 3. A Surprise Identity: Nonparametric Group HCA *Is* GiGPO
+## 2. Why Direct HCA Breaks on LLMs: Three Obstacles
 
-A natural reaction to Wall 1 is: *"Why train a neural $h_\psi$ at all? In group-based RL like GiGPO, multiple trajectories pass through the same anchor state $s$. Can't we just estimate $\hat{h}(a \mid s, R)$ by counting in-group frequencies?"*
+On paper, HCA looks ideal: unbiased, critic-free, and token-level. In practice, trying to train a parametric neural hindsight model $h_\psi(a \mid s, o)$ for LLMs runs straight into three structural walls.
 
-Let's do the exact algebra. Suppose $M$ trajectories pass through an anchor state $s$, yielding pairs $\{(a^{(i)}, R^{(i)})\}_{i=1}^M$, with $M_R$ trajectories achieving outcome $R$. Define the empirical group posterior and empirical policy:
+### Obstacle 1: Learning the Inverse Posterior $h_\psi$ Is Harder Than Solving the Task
+
+Consider a coding problem where $o$ is the unit-test execution trace. Conditioning $h_\psi$ on *"all tests passed"* is already nontrivial. Conditioning on a **failing or mixed outcome**—e.g., *"passes tests 1–3, outputs `6` instead of `5` on test 4, and hits TLE on test 5"*—asks $h_\psi$ to predict code that **simultaneously passes specific cases while failing in an exact, prescribed way on others**. That inverse generation problem is often *harder* than writing a correct solution in the first place.
+
+Moreover, because $\pi_\theta$ changes at every RL step, maintaining an online LLM-sized $h_\psi$ doubles compute and memory while re-introducing **Actor-Critic lag**: $h_\psi$ is perpetually fitting the posterior of a stale policy.
+
+### Obstacle 2: The Long-Horizon Information–Variance Deadlock
+
+Even if we had an oracle $h^*$, **an action that leads to a complex feedback trace $f$ is not necessarily an action that caused the final failure $R(f) < 0$**.
+
+Imagine a long-horizon trajectory where an early action $a_1$ is **completely reasonable** (or even helpful), producing an intermediate observation $o_1$, while a later mistake $a_2$ produces error $o_2$ and final reward $R = -1$. If we condition $h^*$ on the rich trace $f = (o_1, o_2, R=-1)$:
+
+- Because $a_1$ caused $o_1 \in f$, the hindsight posterior assigns $h^*(a_1 \mid s_1, f) \gg \pi(a_1 \mid s_1)$.
+- Multiplying by $R(f) = -1$ hands the **innocent action $a_1$ a large negative gradient** on this trajectory.
+- In the extreme case where $f$ is rich enough to uniquely identify $a_1$, we have $h^*(a_1 \mid s_1, f) \to 1$. Both $(h^* - \pi)R$ and $(1 - \pi/h^*)R$ collapse to $(1 - \pi)R$—**vanilla REINFORCE with zero credit assignment**.
+
+This is the fundamental **information–variance tradeoff** analyzed in Counterfactual Credit Assignment (CCA, [Mesnard et al., 2021](https://arxiv.org/abs/2011.09464)):
+- Too little information in $f$ (1-bit scalar $R$): $h$ has almost nothing to learn from.
+- Too much outcome-irrelevant detail in $f$: $h \to 1$, innocent actions get hit with signed noise on individual rollouts, and variance inflates back to REINFORCE.
+
+### Obstacle 3: The $1/h$ Convexity Trap in Single-Sample Return-HCA
+
+In Return-HCA, unbiasedness depends on the exact zero-mean identity:
+
+$$\mathbb{E}_{a \sim h^*}\!\left[1 - \frac{\pi(a \mid s)}{h^*(a \mid s, o)}\right] = 1 - \sum_{a \in \mathcal{V}} \pi(a \mid s) = 0$$
+
+Now replace exact $h^*$ with any imperfect neural model $h_\psi \neq h^*$, and let $x_t = \log \frac{\pi(a_t \mid s_t)}{h_\psi(a_t \mid s_t, o)}$. Because $e^x$ is strictly convex (Jensen's inequality):
+
+$$\mathbb{E}\!\left[\frac{\pi}{h_\psi}\right] = \mathbb{E}\!\left[e^{x_t}\right] \approx 1 + \mathbb{E}[x_t] + \frac{1}{2}\mathrm{Var}(x_t)$$
+
+Across a 150k-token vocabulary, even when $h_\psi$ genuinely outperforms $\pi$ in log-likelihood ($\mathbb{E}[x_t] < 0$), a tiny variance term $\frac{1}{2}\mathrm{Var}(x_t) > |\mathbb{E}[x_t]|$ systematically pushes $\mathbb{E}[\pi/h_\psi] > 1$, flipping $\mathbb{E}[1 - \pi/h_\psi] < 0$. Passing trajectories end up with net negative advantages, failing trajectories get net positive advantages, and training collapses.
+
+---
+
+## 3. How Can We Make HCA Practical for LLMs?
+
+If fitting a parametric neural $h_\psi(a \mid s, o)$ hits all three walls, there are two natural ways to bypass parametric fitting of $h$:
+
+1. **Route 1 (Nonparametric statistics)**: Instead of training a neural network for $h$, estimate $h(a \mid s, R)$ directly from **empirical frequencies across a group of rollouts** passing through state $s$.
+2. **Route 2 (Forward improvement via privileged context / stronger teacher)**: Give up on modeling the inverse posterior *"how to reproduce outcome $o$"* altogether; instead, leverage the LLM's **in-context learning** or a **stronger teacher** to construct a distribution $q(a \mid s, f)$ that directly *improves* upon $\pi$.
+
+Remarkably, working out the math for these two routes leads straight to **GiGPO** and **On-Policy Distillation (OPD)**.
+
+---
+
+## 4. Route 1: Replacing $h$ with Group Statistics Leads Directly to GiGPO
+
+### Main Result
+
+Suppose $M$ rollouts pass through the same anchor state $s$, producing action-return pairs $\{(a^{(i)}, R^{(i)})\}_{i=1}^M$, of which $M_R$ rollouts achieve return $R$. If we replace $h^*$ and $\pi$ with their **in-group empirical frequencies**:
 
 $$\hat{h}(a \mid s, R) = \frac{N(s, a, R)}{M_R}, \qquad \hat{\pi}(a \mid s) = \frac{N(s, a)}{M}$$
 
-Plug $\hat{h}$ and $\hat{\pi}$ into **All-Actions HCA** and average over the $M$ trajectories in the group:
+then **both All-Actions HCA and Return-HCA reduce algebraically to GiGPO** ([Feng et al., 2025](https://arxiv.org/abs/2505.10978)):
+
+$$\frac{1}{M}\sum_{i=1}^M \big(R^{(i)} - \bar{R}_s\big)\, \nabla_\theta \log \pi_\theta(a^{(i)} \mid s)$$
+
+where $\bar{R}_s = \frac{1}{M}\sum_{i=1}^M R^{(i)}$ is the empirical mean return at anchor state $s$.
+
+### Step-by-Step Derivation
+
+**All-Actions HCA $\rightarrow$ GiGPO.**  
+Plug $\hat{h}$ and $\hat{\pi}$ into All-Actions HCA and average over the $M$ trajectories at state $s$:
 
 $$\begin{aligned}
-\frac{1}{M}\sum_{i=1}^M R^{(i)} \sum_{a} \Big(\hat{h}(a \mid s, R^{(i)}) - \hat{\pi}(a \mid s)\Big) \nabla_\theta \log \pi_\theta(a \mid s)
-&= \frac{1}{M}\sum_R M_R \cdot R \sum_a \frac{N(s, a, R)}{M_R}\nabla_\theta \log \pi_\theta(a \mid s) - \bar{R}_s \cdot \frac{1}{M}\sum_{i=1}^M \nabla_\theta \log \pi_\theta(a^{(i)} \mid s) \\
-&= \frac{1}{M}\sum_{i=1}^M \big(R^{(i)} - \bar{R}_s\big)\, \nabla_\theta \log \pi_\theta(a^{(i)} \mid s)
+\hat{g}_{\text{HCA}}(s)
+&= \frac{1}{M}\sum_{i=1}^M R^{(i)} \sum_{a} \Big(\hat{h}(a \mid s, R^{(i)}) - \hat{\pi}(a \mid s)\Big)\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+&= \frac{1}{M}\sum_{i=1}^M R^{(i)} \sum_{a} \hat{h}(a \mid s, R^{(i)})\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+&\quad - \frac{1}{M}\sum_{i=1}^M R^{(i)} \sum_{a} \hat{\pi}(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s)
 \end{aligned}$$
 
-The $M_R$ factors cancel identically—**nonparametric group HCA is algebraically identical to GiGPO!** (The same holds for single-sample Return-HCA with $R \in \{0, 1\}$, where $1 - \hat{\pi}/\hat{h} = 1 - \hat{V}(s)/\hat{Q}(s,a)$, and weighting by $\hat{Q}(s,a)$ recovers $\hat{Q}(s,a) - \hat{V}(s)$.)
+Simplify the two terms separately:
 
-What if we keep the *true* LLM probability $\pi(a \mid s)$ in the numerator while using empirical counts $\hat{h}(a \mid s, R)$ in the denominator? On small groups it breaks immediately: if $M_+ = 5$ passing trajectories each emit a distinct action ($N=1$), then $\hat{h} = 1/5 = 0.2$; a confident good token with $\pi(a \mid s) = 0.9$ gets $1 - 0.9/0.2 = -3.5$, violently penalizing a winning action.
+- **First term** (group the outer sum by distinct values of $R$; there are $M_R$ trajectories with return $R$, so $M_R$ cancels):
+  $$\begin{aligned}
+&   \frac{1}{M}\sum_{R} M_R \cdot R \sum_{a} \frac{N(s, a, R)}{M_R}\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+  = & \frac{1}{M}\sum_{R} R \sum_{a} N(s, a, R)\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+  = & \frac{1}{M}\sum_{i=1}^M R^{(i)}\, \nabla_\theta \log \pi_\theta(a^{(i)} \mid s)
+  \end{aligned}$$
+- **Second term** (factor out $\bar{R}_s = \frac{1}{M}\sum_{i=1}^M R^{(i)}$):
+  $$\bar{R}_s \sum_{a} \frac{N(s, a)}{M}\, \nabla_\theta \log \pi_\theta(a \mid s) = \bar{R}_s \cdot \frac{1}{M}\sum_{i=1}^M \nabla_\theta \log \pi_\theta(a^{(i)} \mid s)$$
 
-This identity clarifies the exact boundary of group-based credit assignment: **GiGPO is nonparametric HCA**, which buys you zero learned critics and zero $1/h$ blow-up—at the cost of requiring exact state collisions and large group sizes, which rarely happen in open-ended long-chain text.
+Combining both terms gives exact **GiGPO**:
+
+$$\hat{g}_{\text{HCA}}(s) = \frac{1}{M}\sum_{i=1}^M \big(R^{(i)} - \bar{R}_s\big)\, \nabla_\theta \log \pi_\theta(a^{(i)} \mid s)$$
+
+**What about Return-HCA?**  
+For binary rewards $R \in \{0, 1\}$, only $R = 1$ contributes, and:
+
+$$1 - \frac{\hat{\pi}(a \mid s)}{\hat{h}(a \mid s, 1)} = 1 - \frac{N(s, a) / M}{N(s, a, 1) / M_+} = 1 - \frac{M_+ / M}{N(s, a, 1) / N(s, a)} = 1 - \frac{\hat{V}(s)}{\hat{Q}(s, a)}$$
+
+Weighting by $\hat{Q}(s, a)$ (the empirical fraction of $R=1$ occurrences of $(s, a)$) cancels the denominator and again recovers $\hat{Q}(s, a) - \hat{V}(s)$!
+
+> **Why not keep the true LLM $\pi(a \mid s)$ in the numerator and only replace the denominator with $\hat{h}(a \mid s, R)$?**  
+> On small groups, mixing true $\pi$ with empirical counts $\hat{h}$ breaks immediately. Suppose $M_+ = 5$ passing trajectories at state $s$ each emit a distinct token ($N(s, a, 1) = 1$), so $\hat{h} = 1/5 = 0.2$. If a good token has true probability $\pi(a \mid s) = 0.9$, then $1 - \pi/\hat{h} = 1 - 0.9/0.2 = -3.5 < 0$—severely penalizing a winning token!
+
+In short, **GiGPO is nonparametric, group-statistical HCA**: it eliminates the learned $h_\psi$ and the $1/h$ blow-up completely, at the cost of needing **exact state collisions** and **large enough group sizes $M$**.
 
 ---
 
-## 4. OPD, OPSD, and SDPO as Pragmatic Engineering Compromises
+## 5. Route 2: From Inverse Attribution to Forward Improvement Leads Directly to OPD
 
-Because parametric $h_\psi$ hits Walls 1–3 and nonparametric $\hat{h}$ requires state collisions, the On-Policy Distillation family makes **three deliberate compromises** that trade strict RL unbiasedness for dramatic practical efficiency:
+What if states rarely collide (as in open-ended reasoning or long code generation)? Then we need a model-based conditional distribution—but Obstacle 1 showed that training a model to **reproduce failures** ($h(a \mid s, o)$) is brutally hard.
 
-1. **Replace the inverse posterior $h$ with a forward privileged teacher $q$**: Instead of learning how to reproduce bugs, leverage the pretrained LLM's strong in-context refinement or a stronger teacher's weights.
-2. **Relax causality on $f$**:
-   - **OPD**: $f$ lives inside a stronger teacher model's weights (e.g., an RL-trained or larger model $\pi_T$).
-   - **OPSD**: $f$ is an external ground-truth solution $y^*$.
-   - **SDPO**: $f$ is execution feedback, or even an independent successful sibling rollout $y'$ on the same prompt.
+So consider a second escape route from All-Actions HCA:
 
-   *Note the theoretical break*: in exact HCA, an external reference $y^*$ or an independent rollout $y'$ is conditionally independent of the current trajectory's action $a$ given $s$, so the true Bayesian posterior $P^\pi(a \mid s, y') = \pi(a \mid s)$ and the HCA gradient vanishes to zero. OPD/OPSD/SDPO work precisely because they abandon the Bayesian posterior and treat $f$ as a privileged hint that induces $q \neq \pi$.
-3. **Drop the outcome sign $R(o)$ and pick a divergence matched to the teacher gap**.
+$$\nabla_\theta J(\theta) = -\mathbb{E}_{s, o}\!\left[ R(o)\, \nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}\big(h^*(\cdot \mid s, o)\big) \,\Big\|\, \pi_\theta(\cdot \mid s)\Big) \right]$$
 
-### The Forward KL vs. Reverse KL Spectrum
+Make two pragmatic shifts:
+1. **Replace inverse attribution with forward improvement**: instead of asking $h$ *"how did the policy produce $o$?"*, construct a privileged teacher $q(a \mid s, f)$ that leverages **in-context learning** or a **stronger model's weights** to answer *"given privileged context $f$, what should be generated now?"*
+2. **Drop the outcome polarity $R(o)$**: since $q$ is designed to be *better* than $\pi$, always pull $\pi$ toward $q$ ($R(o) \equiv +1$).
 
-A subtle point often glossed over is why **exact HCA** derives Forward KL, **OPSD** (and full-logit SDPO implementations) often thrive with **Forward KL**, while **heterogeneous or single-sample OPD** defaults to **Reverse KL**.
+What falls out immediately is **Forward-KL On-Policy Distillation (OPD)** ([Agarwal et al., 2024](https://arxiv.org/abs/2306.13649)):
 
-Under student sampling $a \sim \pi$, write $r = q(a)/\pi(a)$. Three single-sample advantages correspond to minimizing three $f$-divergences (all sharing the same global optimum $\pi = q$):
+$$\begin{aligned}
+-\nabla_\theta \mathcal{L}_{\text{OPD}}^{\text{FKL}}(\theta)
+&= -\mathbb{E}_{s, f}\!\left[ \nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}\big(q(\cdot \mid s, f)\big) \,\Big\|\, \pi_\theta(\cdot \mid s)\Big) \right] \\
+&= \mathbb{E}_{s, f}\!\left[ \sum_{a \in \mathcal{V}} \big(q(a \mid s, f) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
+\end{aligned}$$
 
-| Single-sample advantage ($a \sim \pi$) | Minimized divergence | Behavior |
+### Unpacking OPD, OPSD, and SDPO Under This Lens
+
+All three modern on-policy distillation variants share this exact template; they differ only in **what plays the role of privileged information $f$** (and how far $q$ sits from $\pi$):
+
+| Method | What is $f$ (privileged signal)? | How is $q(a \mid s, f)$ obtained? | Relation to exact HCA |
+|---|---|---|---|
+| **OPD** ([Agarwal et al., 2024](https://arxiv.org/abs/2306.13649); [Li et al., 2026](https://arxiv.org/abs/2604.13016)) | Prior experience / RL training baked into a stronger teacher's parameters | Separate stronger or RL-trained teacher model $\pi_T(a \mid s)$ | $q$ is an external policy, not $\pi$'s own posterior |
+| **OPSD** ([Zhao et al., 2026](https://arxiv.org/abs/2601.18734)) | External ground-truth solution / reference reasoning $y^*$ | Same model weights prompted with $y^*$ | $y^*$ is independent of $a$, so exact HCA would vanish ($h^* = \pi$); OPSD uses $y^*$ as an in-context hint |
+| **SDPO** ([Hübotter et al., 2026](https://arxiv.org/abs/2601.20802)) | Execution feedback $o$ (rich feedback) or an independent successful sibling rollout $y'$ | Same (or EMA) model weights prompted with $f$ | Shares $o$ with HCA on execution feedback, but turns negative $o$ into forward repair instead of backward repulsion |
+
+### Why Does Forward KL Sometimes Switch to Reverse KL?
+
+Our HCA derivation naturally produced **Forward KL** $\mathrm{KL}(q \,\|\, \pi)$. Why does **OPSD** (and full-logit top-$K$ **SDPO**) work smoothly with Forward KL, while **heterogeneous-teacher OPD** and **single-sample OPD** overwhelmingly default to **Reverse KL** $\mathrm{KL}(\pi \,\|\, q)$?
+
+Two reasons work together:
+
+1. **Distance between $q$ and $\pi$ (Support & Capacity Mismatch)**:
+   - In **exact HCA**, $h^*(\cdot \mid s, o)$ is $\pi$'s own posterior, so $\pi(a) = 0 \implies h^*(a) = 0$. Forward KL never asks $\pi$ to cover unreachable modes.
+   - In **same-weight self-distillation (OPSD / full-logit SDPO)**, $q$ shares weights with $\pi$, so their supports remain close. Full-vocab Forward KL is just soft-label cross-entropy with bounded logit gradient $q - \pi \in [-1, 1]$—stable and entropy-preserving.
+   - In **heterogeneous OPD** (e.g., distilling a much stronger teacher $\pi_T$ into a smaller student $\pi$), $\pi_T$ sits far from $\pi$'s own posterior $h^*$. Mode-covering Forward KL forces the student to spread mass over modes it cannot represent, destabilizing training—so practitioners compromise to mode-seeking **Reverse KL**.
+2. **Single-Sample Estimation Under $a \sim \pi$**:  
+   When we only score the single student-sampled token $a \sim \pi$ (avoiding top-$K$ logit transfer), write $r = q(a)/\pi(a)$. Taking gradients of three $f$-divergences shows why Reverse KL dominates single-sample OPD:
+
+| Single-sample advantage ($a \sim \pi$) | Minimized divergence | Practical stability |
 |---|---|---|
-| $\log r = \log \frac{q(a)}{\pi(a)}$ | **Reverse KL** $\mathrm{KL}(\pi \| q)$ | Mode-seeking, low variance, zero importance ratio |
+| $\log r = \log \frac{q(a)}{\pi(a)}$ | **Reverse KL** $\mathrm{KL}(\pi \| q)$ | Low variance, no ratio division (standard 1-sample OPD) |
 | $r - 1 = \frac{q(a)}{\pi(a)} - 1$ | **Forward KL** $\mathrm{KL}(q \| \pi)$ | Explodes whenever $\pi(a) \ll q(a)$ |
-| $1 - \frac{1}{r} = 1 - \frac{\pi(a)}{q(a)}$ | **Pearson $\chi^2$** $\frac{1}{2}\chi^2(\pi \| q)$ | Same $1/q$ convexity explosion as Return-HCA |
+| $1 - \frac{1}{r} = 1 - \frac{\pi(a)}{q(a)}$ | **Pearson $\chi^2$** $\frac{1}{2}\chi^2(\pi \| q)$ | Suffers the same $1/q$ convexity blow-up as Return-HCA |
 
-This explains the entire empirical spectrum in one rule—**how far the teacher distribution sits from the student's own support**:
-
-- **Exact HCA**: $h^*(\cdot \mid s, o)$ is $\pi$'s own posterior, so $\pi(a) = 0 \implies h^*(a) = 0$ (perfect support compatibility). Full-vocab Forward KL ($h - \pi$) is completely natural.
-- **Same-weight self-distillation (OPSD / full-logit top-$K$ SDPO)**: $q$ shares weights with $\pi$ (differing only by privileged context $f$). Here full-vocab Forward KL is soft-label cross-entropy with bounded logit gradient $q - \pi \in [-1, 1]$—stable and entropy-preserving, whereas full-vocab Reverse KL can trigger premature entropy collapse.
-- **Heterogeneous strong-teacher OPD / single-sample OPD**: When $\pi_T$ is a far stronger model (or when only 1-sample scalar log-probs are passed without top-$K$ logits), $\pi_T$ has severe capacity and support mismatch with $\pi$. Mode-covering Forward KL either destabilizes training or explodes via $q/\pi$, forcing the practical compromise to mode-seeking **Reverse KL** ($\log(\pi_T/\pi)$).
+*(All three share the same global optimum $\pi = q$; switching between them only changes the divergence geometry and estimator variance.)*
 
 ---
 
-## 5. Can We Buy Back What OPD Compromised?
+## 6. Reflections: Two Practical Realizations of HCA—and What Comes Next
 
-OPD's compromises are not free: dropping $R(o)$ blindly assumes $q$ is always better than $\pi$ (which fails on weak/base models or hard exploration tasks where the model cannot self-correct from feedback), and isolated per-token distillation ignores trajectory state.
+Stepping back, our attempt to bring HCA into LLM RL ended up landing on **two mainstream algorithms**, representing two fundamentally different approximations of the intractable hindsight posterior $h^*(a \mid s, o)$:
 
-Looking back across our unified map, three concrete directions stand out for buying back true RL credit assignment without paying the full cost of training a separate $h_\psi$:
+| Dimension | Statistical HCA $\rightarrow$ **GiGPO** | Privileged / Teacher HCA $\rightarrow$ **OPD / OPSD / SDPO** |
+|---|---|---|
+| **How it avoids learning $h_\psi$** | In-group empirical frequency counts at shared anchor states | In-context refinement or stronger teacher weights $q(a \mid s, f)$ |
+| **Strengths** | Strictly RL-grounded; zero external teacher or reflection prior needed; works on weak/base models | Works on every token with zero state collisions; ultra-low variance and high sample efficiency |
+| **Core Limitations** | Requires exact state collisions and large group sizes; degenerates to GRPO on open-ended long-chain text | Mathematically biased; blindly assumes $q$ beats $\pi$ (breaks when models cannot self-correct or lack a stronger teacher); isolated per-token updates ignore trajectory state |
 
-1. **Trajectory-Aware Bayesian Recursion (OPPO, NeurIPS 2026)**: Keep OPD's zero-critic single extra forward pass $\log \hat{\lambda}_t = \log(q/\pi)$, but accumulate it in log-odds space along the trajectory:
-   $$\ell_t = \ell_0 + \sum_{j < t} \log \hat{\lambda}_j, \qquad A_t = \sigma(\ell_t + \log \hat{\lambda}_t) - \sigma(\ell_t) \approx V_t(1 - V_t)\,\log \hat{\lambda}_t$$
-   This turns isolated token distillation back into a bounded $Q_t - V_t \in (-1, 1)$ advantage—automatically silencing gradient noise once a trajectory is already won ($V_t \to 1$) or lost ($V_t \to 0$) and concentrating credit on pivotal decision points ($V_t \approx 0.5$).
-2. **Reward-Gated / Bidirectional Self-Distillation**: Bring $R(o)$ verification back into SDPO so teacher updates are gated by actual outcome improvement—preventing weak models from distilling hallucinated fixes.
-3. **Breaking GiGPO's State-Collision Bottleneck**: Instead of hard state hashing, bridge nonparametric HCA to open-ended reasoning via **hidden-state kernel smoothing** (soft grouping), **Empirical Bayes shrinkage** of $\hat{h}$ toward the known prior $\pi$, or **fixed-budget high-entropy prefix trees** that manufacture exact state overlaps precisely where the policy is most uncertain.
+Both approaches are powerful precisely because they sidestep the hardest parts of HCA—yet each leaves something valuable on the table:
+
+- **Statistical HCA (GiGPO)** preserves RL purity, but is bottlenecked by *exact discrete state matching*. Can we relax hard state matching into soft hidden-state similarity, empirical Bayes shrinkage toward the known policy prior $\pi$, or fixed-budget high-entropy branching trees?
+- **Privileged HCA (OPD / SDPO)** achieves dense token-level supervision, but drops outcome polarity $R(o)$ and assumes $q$ is always better than $\pi$. Can we bring lightweight outcome verification ($R$-gating) or bidirectional push–pull back into self-distillation so it works even when the model cannot reliably self-correct?
+
+More broadly, viewing modern LLM post-training through the lens of **Hindsight Credit Assignment** suggests that GiGPO and OPD are not the end of the story—they are simply two opposite, pragmatic approximations of $h(a \mid s, o)$. Thinking explicitly about how to estimate or approximate $h$ better may still be one of the cleanest ways to design the next generation of credit assignment algorithms for LLM RL.
 
 ---
 
-### Takeaway
+## References
 
-RL policy gradients, Hindsight Credit Assignment, GiGPO, and On-Policy Distillation are not unrelated recipes. They live on one mathematical continuum governed by how we approximate the hindsight posterior $h^*(a \mid s, o)$—with parametric models (HCA), empirical group counts (GiGPO), privileged teachers (OPD/OPSD/SDPO), or recursive Bayesian log-odds (OPPO). Understanding which compromises each method makes tells you immediately where it will shine, where it will break, and what to fix next.
+1. Harutyunyan, A., Dabney, W., Mesnard, T., Heess, N., Azar, M. G., Piot, B., van Hasselt, H., Singh, S., Wayne, G., Munos, R., & Precup, D. (2019). *Hindsight Credit Assignment*. NeurIPS 2019. [arXiv:1912.02503](https://arxiv.org/abs/1912.02503)
+2. Mesnard, T., Weber, T., Viola, F., Thakoor, S., Saade, A., Harutyunyan, A., Dabney, W., Stepleton, T., Heess, N., Guez, A., Moulines, É., Hutter, M., Buesing, L., & Munos, R. (2021). *Counterfactual Credit Assignment in Model-Free Reinforcement Learning*. ICML 2021. [arXiv:2011.09464](https://arxiv.org/abs/2011.09464)
+3. Agarwal, R., Vieillard, N., Zhou, Y., Stanczyk, P., Ramos, S., Geist, M., & Bachem, O. (2024). *On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes*. ICLR 2024. [arXiv:2306.13649](https://arxiv.org/abs/2306.13649)
+4. Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X., Zhang, H., Zhang, M., Li, Y. K., Wu, Y., & Guo, D. (2024). *DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models*. [arXiv:2402.03300](https://arxiv.org/abs/2402.03300)
+5. Feng, L., Xue, Z., Liu, T., & An, B. (2025). *Group-in-Group Policy Optimization for LLM Agent Training*. [arXiv:2505.10978](https://arxiv.org/abs/2505.10978)
+6. Zhao, et al. (2026). *Self-Distilled Reasoner: On-Policy Self-Distillation for Large Language Models*. ICML 2026. [arXiv:2601.18734](https://arxiv.org/abs/2601.18734)
+7. Hübotter, J., et al. (2026). *Reinforcement Learning via Self-Distillation*. [arXiv:2601.20802](https://arxiv.org/abs/2601.20802)
+8. Li, Y., Zuo, Y., He, B., Zhang, J., Xiao, C., Qian, C., Yu, T., Gao, H., Yang, W., Liu, Z., & Ding, N. (2026). *Rethinking On-Policy Distillation of Large Language Models: Phenomenology, Mechanism, and Recipe*. [arXiv:2604.13016](https://arxiv.org/abs/2604.13016)
