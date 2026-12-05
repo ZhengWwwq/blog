@@ -1,6 +1,6 @@
-baseURL: "https://<YOUR_GITHUB_USERNAME>.github.io/blog/"
+baseURL: "https://zhengwwwq.github.io/blog/"
 languageCode: "en-us"
-title: "RL & Reasoning Notes"
+title: "QQQQQZ's Blog"
 theme: "PaperMod"
 
 enableRobotsTXT: true
@@ -14,9 +14,9 @@ minify:
 
 params:
   env: production
-  title: "RL & Reasoning Notes"
-  description: "Technical notes on reinforcement learning, credit assignment, and LLM post-training."
-  author: "Your Name"
+  title: "QQQQQZ's Blog"
+  description: "Technical notes on LLM training, self-improvement, experience learning."
+  author: "Wuqiang Zheng"
   DateFormat: "January 2, 2006"
   defaultTheme: auto
   disableThemeToggle: false
@@ -31,15 +31,13 @@ params:
   math: true
 
   homeInfoParams:
-    Title: "RL & Reasoning Notes"
+    Title: "QQQQQZ's Blog"
     Content: >
-      Notes on reinforcement learning, credit assignment, and post-training for large language models.
+      Technical notes on LLM training, self-improvement, and experience learning.
 
   socialIcons:
     - name: github
-      url: "https://github.com/<YOUR_GITHUB_USERNAME>"
-    - name: x
-      url: "https://x.com/<YOUR_X_HANDLE>"
+      url: "https://github.com/ZhengWwwq"
 
 menu:
   main:
