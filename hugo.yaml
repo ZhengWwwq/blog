@@ -1,0 +1,89 @@
+baseURL: "https://<YOUR_GITHUB_USERNAME>.github.io/"
+languageCode: "en-us"
+title: "RL & Reasoning Notes"
+theme: "PaperMod"
+
+enableRobotsTXT: true
+buildDrafts: false
+buildFuture: false
+buildExpired: false
+
+minify:
+  disableXML: true
+  minifyOutput: true
+
+params:
+  env: production
+  title: "RL & Reasoning Notes"
+  description: "Technical notes on reinforcement learning, credit assignment, and LLM post-training."
+  author: "Your Name"
+  DateFormat: "January 2, 2006"
+  defaultTheme: auto
+  disableThemeToggle: false
+  ShowReadingTime: true
+  ShowShareButtons: false
+  ShowPostNavLinks: true
+  ShowBreadCrumbs: true
+  ShowCodeCopyButtons: true
+  ShowWordCount: true
+  ShowToc: true
+  TocOpen: true
+  math: true
+
+  homeInfoParams:
+    Title: "RL & Reasoning Notes"
+    Content: >
+      Notes on reinforcement learning, credit assignment, and post-training for large language models.
+
+  socialIcons:
+    - name: github
+      url: "https://github.com/<YOUR_GITHUB_USERNAME>"
+    - name: x
+      url: "https://x.com/<YOUR_X_HANDLE>"
+
+menu:
+  main:
+    - identifier: posts
+      name: Posts
+      url: /posts/
+      weight: 10
+    - identifier: archives
+      name: Archives
+      url: /archives/
+      weight: 20
+    - identifier: search
+      name: Search
+      url: /search/
+      weight: 30
+    - identifier: about
+      name: About
+      url: /about/
+      weight: 40
+
+outputs:
+  home:
+    - HTML
+    - RSS
+    - JSON
+
+markup:
+  goldmark:
+    renderer:
+      unsafe: true
+    extensions:
+      passthrough:
+        delimiters:
+          block:
+            - - $$
+              - $$
+            - - \[
+              - \]
+          inline:
+            - - $
+              - $
+            - - \(
+              - \)
+        enable: true
+  highlight:
+    noClasses: false
+    style: github
