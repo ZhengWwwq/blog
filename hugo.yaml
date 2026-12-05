@@ -1,4 +1,4 @@
-baseURL: "https://<YOUR_GITHUB_USERNAME>.github.io/"
+baseURL: "https://<YOUR_GITHUB_USERNAME>.github.io/blog/"
 languageCode: "en-us"
 title: "RL & Reasoning Notes"
 theme: "PaperMod"

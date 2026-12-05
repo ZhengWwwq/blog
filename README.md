@@ -2,17 +2,17 @@
 
 A minimalist, Lil'Log-style academic blog powered by **Hugo + PaperMod** with native **KaTeX** LaTeX rendering and automatic **GitHub Pages** deployment.
 
-## 1. Deploy to GitHub Pages (3 minutes)
+## 1. Deploy to GitHub Pages as a Project Site (`/blog/`)
 
-1. Create a public GitHub repository named `<YOUR_GITHUB_USERNAME>.github.io`.
+1. Create a public GitHub repository named `blog` (your existing `<YOUR_GITHUB_USERNAME>.github.io` homepage stays untouched).
 2. Edit `hugo.yaml` and replace `<YOUR_GITHUB_USERNAME>`, `<YOUR_X_HANDLE>`, and `Your Name`.
 3. Push this folder to GitHub:
    ```bash
-   git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/<YOUR_GITHUB_USERNAME>.github.io.git
+   git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/blog.git
    git push -u origin main
    ```
-4. In your GitHub repository, go to **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
-5. Wait ~30 seconds for the `Deploy Hugo site to Pages` workflow to finish, then visit `https://<YOUR_GITHUB_USERNAME>.github.io/`.
+4. In the `blog` repo, go to **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
+5. Wait ~30 seconds, then visit `https://<YOUR_GITHUB_USERNAME>.github.io/blog/` (and add a link to `/blog/` from your personal homepage!).
 
 > The GitHub Actions workflow automatically downloads the PaperMod theme if `themes/PaperMod` is not present, so you never have to fight git submodules.
 
