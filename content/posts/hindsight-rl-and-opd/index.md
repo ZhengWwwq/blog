@@ -1,5 +1,5 @@
 ---
-title: "Trying to Bring Hindsight Credit Assignment into LLM RL: From Theory to GiGPO and On-Policy Distillation"
+title: "How can we bring hindsight credit assignment to LLM RL?"
 author: ["Wuqiang Zheng", "Gemini"]
 date: 2026-12-05
 draft: false
@@ -46,10 +46,10 @@ Intuitively, $h^*(a \mid s, o)$ answers: *"Given that we were at prefix $s$ and 
 
 Applying Bayes' rule to the standard policy gradient yields two **strictly unbiased** HCA estimators:
 
-1. **All-Actions Outcome-HCA** (full-vocabulary Forward KL weighted by $R$):
+1. **All-Actions Outcome-HCA** (action-space Forward KL weighted by $R$):
    $$\begin{aligned}
    \nabla_\theta J(\theta)
-   &= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right] \\
+   &= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right] \\
    &= -\mathbb{E}_{s, o}\!\left[ R(o)\, \nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}\big(h^*(\cdot \mid s, o)\big) \,\Big\|\, \pi_\theta(\cdot \mid s)\Big) \right]
    \end{aligned}$$
 2. **Return-HCA** (1-sample importance-sampling form, [Harutyunyan et al., 2019](https://arxiv.org/abs/1912.02503)):
@@ -59,9 +59,9 @@ Both estimators are exact policy gradients—no value network $V(s_t)$ required.
 
 ### Step-by-Step Derivation
 
-Start from the standard $Q$-based policy gradient theorem, written explicitly as a sum over vocabulary tokens $a \in \mathcal{V}$:
+Start from the standard $Q$-based policy gradient theorem:
 
-$$\nabla_\theta J(\theta) = \mathbb{E}_{s}\!\left[ \sum_{a \in \mathcal{V}} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s)\, Q^\pi(s, a) \right]$$
+$$\nabla_\theta J(\theta) = \mathbb{E}_{s}\!\left[ \sum_{a} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s)\, Q^\pi(s, a) \right]$$
 
 **Step 1 (Bayes' Rule on $Q^\pi(s, a)$).**  
 By definition, $Q^\pi(s, a) = \sum_o P^\pi(o \mid s, a)\, R(o)$. Using Bayes' rule on the joint distribution $P^\pi(a, o \mid s)$:
@@ -77,26 +77,58 @@ Substitute Step 1 into the policy gradient. The $\pi_\theta(a \mid s)$ in the nu
 
 $$\begin{aligned}
 \nabla_\theta J(\theta)
-&= \mathbb{E}_{s}\!\left[ \sum_{a \in \mathcal{V}} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s) \sum_{o} P^\pi(o \mid s)\, \frac{h^*(a \mid s, o)}{\pi_\theta(a \mid s)}\, R(o) \right] \\
-&= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} h^*(a \mid s, o)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
+&= \mathbb{E}_{s}\!\left[ \sum_{a} \pi_\theta(a \mid s)\, \nabla_\theta \log \pi_\theta(a \mid s) \sum_{o} P^\pi(o \mid s)\, \frac{h^*(a \mid s, o)}{\pi_\theta(a \mid s)}\, R(o) \right] \\
+&= \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a} h^*(a \mid s, o)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
 \end{aligned}$$
 
 Since $\sum_a \pi_{\text{old}}(a \mid s)\nabla_\theta \log \pi_\theta(a \mid s) = 0$ at the on-policy point $\pi_\theta = \pi_{\text{old}}$, subtracting $\pi_{\text{old}}(a \mid s)$ inside the sum leaves the gradient unchanged and gives **All-Actions Outcome-HCA**:
 
-$$\nabla_\theta J(\theta) = \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]$$
+$$\nabla_\theta J(\theta) = \mathbb{E}_{s, o}\!\left[ R(o) \sum_{a} \big(h^*(a \mid s, o) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]$$
 
 Notice that $\sum_a h^*(a \mid s, o)\nabla_\theta \log \pi_\theta(a \mid s) = -\nabla_\theta \mathrm{KL}\big(\mathrm{sg}(h^*) \,\|\, \pi_\theta\big)$, so All-Actions HCA is literally a **reward-signed Forward KL gradient**.
 
 **Step 3 (1-Sample Monte Carlo $\rightarrow$ Return-HCA).**  
-If summing over the full vocabulary $\mathcal{V}$ is undesirable, we can rewrite the sum as an expectation over the single sampled action $a \sim h^*(\cdot \mid s, o)$ by multiplying and dividing by $h^*(a \mid s, o)$:
+If summing over all actions $a$ is undesirable, we can rewrite the sum as an expectation over the single sampled action $a \sim h^*(\cdot \mid s, o)$ by multiplying and dividing by $h^*(a \mid s, o)$:
 
 $$\begin{aligned}
-\sum_{a \in \mathcal{V}} \big(h^*(a \mid s, o) - \pi_\theta(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s)
-&= \sum_{a \in \mathcal{V}} h^*(a \mid s, o)\, \frac{h^*(a \mid s, o) - \pi_\theta(a \mid s)}{h^*(a \mid s, o)}\, \nabla_\theta \log \pi_\theta(a \mid s) \\
+\sum_{a} \big(h^*(a \mid s, o) - \pi_\theta(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s)
+&= \sum_{a} h^*(a \mid s, o)\, \frac{h^*(a \mid s, o) - \pi_\theta(a \mid s)}{h^*(a \mid s, o)}\, \nabla_\theta \log \pi_\theta(a \mid s) \\
 &= \mathbb{E}_{a \sim h^*}\!\left[ \left(1 - \frac{\pi_\theta(a \mid s)}{h^*(a \mid s, o)}\right) \nabla_\theta \log \pi_\theta(a \mid s) \right]
 \end{aligned}$$
 
 Multiplying by $R(o)$ recovers classical **Return-HCA**.
+
+### Algorithm Overview
+
+Putting this together, a standard online HCA training loop for LLM RL looks like:
+
+```python
+# Initialize policy pi_theta and hindsight model h_psi
+for step in range(num_steps):
+    # 1. Rollout trajectories from current policy pi_theta
+    trajectories = []
+    for prompt in batch_prompts:
+        y = sample(pi_theta, prompt)            # tokens/actions a_1, ..., a_T
+        o, R = verify_or_execute(prompt, y)     # outcome feedback o and scalar return R(o)
+        trajectories.append((prompt, y, o, R))
+
+    # 2. Fit hindsight posterior h_psi(a_t | s_t, o) via supervised MLE on rollouts
+    #    Input to h_psi: [outcome_prefix(o), prompt, y]
+    loss_h = -mean(log_prob(h_psi, a_t | s_t, o) for (s_t, a_t, o) in trajectories)
+    update(h_psi, loss_h)
+
+    # 3. Compute hindsight credit and update policy pi_theta
+    if mode == "return_hca":
+        # 1-sample importance-sampling estimator
+        ratio = exp(log_prob(pi_old, a_t | s_t) - log_prob(h_psi, a_t | s_t, o))
+        A_t = (1.0 - ratio) * R
+        loss_pi = -mean(A_t * log_prob(pi_theta, a_t | s_t))
+    elif mode == "all_actions_hca":
+        # Action-space Forward KL estimator (computed over top-K logits in practice)
+        loss_pi = mean(R * forward_kl(stop_grad(h_psi(. | s_t, o)), pi_theta(. | s_t)))
+
+    update(pi_theta, loss_pi)
+```
 
 ---
 
@@ -128,7 +160,7 @@ This is the fundamental **information–variance tradeoff** analyzed in Counterf
 
 In Return-HCA, unbiasedness depends on the exact zero-mean identity:
 
-$$\mathbb{E}_{a \sim h^*}\!\left[1 - \frac{\pi(a \mid s)}{h^*(a \mid s, o)}\right] = 1 - \sum_{a \in \mathcal{V}} \pi(a \mid s) = 0$$
+$$\mathbb{E}_{a \sim h^*}\!\left[1 - \frac{\pi(a \mid s)}{h^*(a \mid s, o)}\right] = 1 - \sum_{a} \pi(a \mid s) = 0$$
 
 Now replace exact $h^*$ with any imperfect neural model $h_\psi \neq h^*$, and let $x_t = \log \frac{\pi(a_t \mid s_t)}{h_\psi(a_t \mid s_t, o)}$. Because $e^x$ is strictly convex (Jensen's inequality):
 
@@ -221,12 +253,12 @@ What falls out immediately is **Forward-KL On-Policy Distillation (OPD)** ([Agar
 $$\begin{aligned}
 -\nabla_\theta \mathcal{L}_{\text{OPD}}^{\text{FKL}}(\theta)
 &= -\mathbb{E}_{s, f}\!\left[ \nabla_\theta \mathrm{KL}\!\Big(\mathrm{sg}\big(q(\cdot \mid s, f)\big) \,\Big\|\, \pi_\theta(\cdot \mid s)\Big) \right] \\
-&= \mathbb{E}_{s, f}\!\left[ \sum_{a \in \mathcal{V}} \big(q(a \mid s, f) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
+&= \mathbb{E}_{s, f}\!\left[ \sum_{a} \big(q(a \mid s, f) - \pi_{\text{old}}(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \right]
 \end{aligned}$$
 
 ### Unpacking OPD, OPSD, and SDPO Under This Lens
 
-All three modern on-policy distillation variants share this exact template; they differ only in **what plays the role of privileged information $f$** (and how far $q$ sits from $\pi$):
+All three modern on-policy distillation variants share this exact template; they differ only in **what plays the role of privileged information $f$**:
 
 | Method | What is $f$ (privileged signal)? | How is $q(a \mid s, f)$ obtained? | Relation to exact HCA |
 |---|---|---|---|
@@ -234,26 +266,7 @@ All three modern on-policy distillation variants share this exact template; they
 | **OPSD** ([Zhao et al., 2026](https://arxiv.org/abs/2601.18734)) | External ground-truth solution / reference reasoning $y^*$ | Same model weights prompted with $y^*$ | $y^*$ is independent of $a$, so exact HCA would vanish ($h^* = \pi$); OPSD uses $y^*$ as an in-context hint |
 | **SDPO** ([Hübotter et al., 2026](https://arxiv.org/abs/2601.20802)) | Execution feedback $o$ (rich feedback) or an independent successful sibling rollout $y'$ | Same (or EMA) model weights prompted with $f$ | Shares $o$ with HCA on execution feedback, but turns negative $o$ into forward repair instead of backward repulsion |
 
-### Why Does Forward KL Sometimes Switch to Reverse KL?
-
-Our HCA derivation naturally produced **Forward KL** $\mathrm{KL}(q \,\|\, \pi)$. Why does **OPSD** (and full-logit top-$K$ **SDPO**) work smoothly with Forward KL, while **heterogeneous-teacher OPD** and **single-sample OPD** overwhelmingly default to **Reverse KL** $\mathrm{KL}(\pi \,\|\, q)$?
-
-Two reasons work together:
-
-1. **Distance between $q$ and $\pi$ (Support & Capacity Mismatch)**:
-   - In **exact HCA**, $h^*(\cdot \mid s, o)$ is $\pi$'s own posterior, so $\pi(a) = 0 \implies h^*(a) = 0$. Forward KL never asks $\pi$ to cover unreachable modes.
-   - In **same-weight self-distillation (OPSD / full-logit SDPO)**, $q$ shares weights with $\pi$, so their supports remain close. Full-vocab Forward KL is just soft-label cross-entropy with bounded logit gradient $q - \pi \in [-1, 1]$—stable and entropy-preserving.
-   - In **heterogeneous OPD** (e.g., distilling a much stronger teacher $\pi_T$ into a smaller student $\pi$), $\pi_T$ sits far from $\pi$'s own posterior $h^*$. Mode-covering Forward KL forces the student to spread mass over modes it cannot represent, destabilizing training—so practitioners compromise to mode-seeking **Reverse KL**.
-2. **Single-Sample Estimation Under $a \sim \pi$**:  
-   When we only score the single student-sampled token $a \sim \pi$ (avoiding top-$K$ logit transfer), write $r = q(a)/\pi(a)$. Taking gradients of three $f$-divergences shows why Reverse KL dominates single-sample OPD:
-
-| Single-sample advantage ($a \sim \pi$) | Minimized divergence | Practical stability |
-|---|---|---|
-| $\log r = \log \frac{q(a)}{\pi(a)}$ | **Reverse KL** $\mathrm{KL}(\pi \| q)$ | Low variance, no ratio division (standard 1-sample OPD) |
-| $r - 1 = \frac{q(a)}{\pi(a)} - 1$ | **Forward KL** $\mathrm{KL}(q \| \pi)$ | Explodes whenever $\pi(a) \ll q(a)$ |
-| $1 - \frac{1}{r} = 1 - \frac{\pi(a)}{q(a)}$ | **Pearson $\chi^2$** $\frac{1}{2}\chi^2(\pi \| q)$ | Suffers the same $1/q$ convexity blow-up as Return-HCA |
-
-*(All three share the same global optimum $\pi = q$; switching between them only changes the divergence geometry and estimator variance.)*
+*(Note: in practice, when a separate teacher $\pi_T$ sits far from $\pi$ or when only single-sample log-probs are scored, OPD implementations often swap Forward KL for mode-seeking Reverse KL—an engineering trade-off orthogonal to the HCA connection above.)*
 
 ---
 
