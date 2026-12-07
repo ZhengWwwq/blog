@@ -57,6 +57,10 @@ menu:
       name: About
       url: /about/
       weight: 40
+    - identifier: homepage
+      name: Homepage
+      url: https://zhengwwwq.github.io/
+      weight: 50
 
 outputs:
   home:
