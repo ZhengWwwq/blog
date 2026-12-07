@@ -91,7 +91,7 @@ Notice that $\sum_a h^*(a \mid s, o)\nabla_\theta \log \pi_\theta(a \mid s) = -\
 If summing over all actions $a$ is undesirable, we can rewrite the sum as an expectation over the single sampled action $a \sim h^*(\cdot \mid s, o)$ by multiplying and dividing by $h^*(a \mid s, o)$:
 
 $$\begin{aligned}
-\sum_{a} \big(h^*(a \mid s, o) - \pi_\theta(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s)
+&\sum_{a} \big(h^*(a \mid s, o) - \pi_\theta(a \mid s)\big)\, \nabla_\theta \log \pi_\theta(a \mid s) \\
 &= \sum_{a} h^*(a \mid s, o)\, \frac{h^*(a \mid s, o) - \pi_\theta(a \mid s)}{h^*(a \mid s, o)}\, \nabla_\theta \log \pi_\theta(a \mid s) \\
 &= \mathbb{E}_{a \sim h^*}\!\left[ \left(1 - \frac{\pi_\theta(a \mid s)}{h^*(a \mid s, o)}\right) \nabla_\theta \log \pi_\theta(a \mid s) \right]
 \end{aligned}$$
